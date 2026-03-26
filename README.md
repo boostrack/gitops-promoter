@@ -46,6 +46,8 @@ spec:
     - branch: environment/dev
     - branch: environment/test
     - branch: environment/prod
+      gitRepositoryRef:
+        name: example-prod-git-repo
       autoMerge: false
       activeCommitStatuses:
       - key: performance-test

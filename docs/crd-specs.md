@@ -2,7 +2,8 @@
 
 The PromotionStrategy is the user's interface to controlling how changes are promoted through their environments. In 
 this CR, the user configures the list of live hydrated environment branches in their order of promotion. They'll also
-configure the checks which must pass between promotion steps.
+configure the checks which must pass between promotion steps. `spec.gitRepositoryRef` is the default repository, and
+`spec.environments[].gitRepositoryRef` can override it per-environment.
 
 ```yaml
 {!internal/controller/testdata/PromotionStrategy.yaml!}

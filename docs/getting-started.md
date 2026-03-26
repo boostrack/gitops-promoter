@@ -443,8 +443,10 @@ spec:
     branch: environment/staging
   - autoMerge: false
     branch: environment/production
+    gitRepositoryRef:
+      name: <production-git-repository-ref-name> # Optional: override repo for this environment only
   gitRepositoryRef:
-    name: <git-repository-ref-name> # The name of the GitRepository resource
+    name: <git-repository-ref-name> # Default GitRepository for environments that don't override
 ```
 
 > [!IMPORTANT]
@@ -461,6 +463,10 @@ spec:
 > [!NOTE]
 > The `autoMerge` field is optional and defaults to `true`. We set it to `false` here because we do not have any
 > CommitStatus checks configured. With these all set to `false` we will have to manually merge the PRs.
+
+> [!NOTE]
+> `spec.environments[].gitRepositoryRef` is optional. Use it when a specific environment should promote from a different
+> hydrated repository than the PromotionStrategy default.
 
 ## Launching the UI
 
