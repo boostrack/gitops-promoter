@@ -32,6 +32,16 @@ type ChangeTransferPolicySpec struct {
 	// +kubebuilder:validation:Required
 	RepositoryReference ObjectReference `json:"gitRepositoryRef"`
 
+	// ProposedRepositoryReference is the repository containing the proposed branch.
+	// Defaults to gitRepositoryRef when unset.
+	// +kubebuilder:validation:Optional
+	ProposedRepositoryReference *ObjectReference `json:"proposedGitRepositoryRef,omitempty"`
+
+	// ActiveRepositoryReference is the repository containing the active branch.
+	// Defaults to gitRepositoryRef when unset.
+	// +kubebuilder:validation:Optional
+	ActiveRepositoryReference *ObjectReference `json:"activeGitRepositoryRef,omitempty"`
+
 	// ProposedBranch staging hydrated branch
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
@@ -57,6 +67,22 @@ type ChangeTransferPolicySpec struct {
 	// +listType:=map
 	// +listMapKey=key
 	ProposedCommitStatuses []CommitStatusSelector `json:"proposedCommitStatuses"`
+}
+
+// GetProposedRepositoryReference returns the proposed repository reference, falling back to RepositoryReference.
+func (s *ChangeTransferPolicySpec) GetProposedRepositoryReference() ObjectReference {
+	if s.ProposedRepositoryReference == nil {
+		return s.RepositoryReference
+	}
+	return *s.ProposedRepositoryReference
+}
+
+// GetActiveRepositoryReference returns the active repository reference, falling back to RepositoryReference.
+func (s *ChangeTransferPolicySpec) GetActiveRepositoryReference() ObjectReference {
+	if s.ActiveRepositoryReference == nil {
+		return s.RepositoryReference
+	}
+	return *s.ActiveRepositoryReference
 }
 
 // ChangeRequestPolicyCommitStatusPhase defines the phase of a commit status in a ChangeTransferPolicy.

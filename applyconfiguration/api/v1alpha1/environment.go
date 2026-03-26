@@ -24,6 +24,15 @@ package v1alpha1
 type EnvironmentApplyConfiguration struct {
 	// Branch is the name of the active branch for the environment.
 	Branch *string `json:"branch,omitempty"`
+	// RepositoryReference overrides spec.gitRepositoryRef for this environment.
+	// When unset, the PromotionStrategy-level gitRepositoryRef is used.
+	RepositoryReference *ObjectReferenceApplyConfiguration `json:"gitRepositoryRef,omitempty"`
+	// ProposedRepositoryReference overrides the repository for the proposed branch
+	// of this environment. When unset, gitRepositoryRef is used.
+	ProposedRepositoryReference *ObjectReferenceApplyConfiguration `json:"proposedGitRepositoryRef,omitempty"`
+	// ActiveRepositoryReference overrides the repository for the active branch
+	// of this environment. When unset, gitRepositoryRef is used.
+	ActiveRepositoryReference *ObjectReferenceApplyConfiguration `json:"activeGitRepositoryRef,omitempty"`
 	// AutoMerge determines whether the dry commit should be automatically merged into the next branch in the sequence.
 	// If false, the dry commit will be proposed but not merged.
 	AutoMerge *bool `json:"autoMerge,omitempty"`
@@ -53,6 +62,30 @@ func Environment() *EnvironmentApplyConfiguration {
 // If called multiple times, the Branch field is set to the value of the last call.
 func (b *EnvironmentApplyConfiguration) WithBranch(value string) *EnvironmentApplyConfiguration {
 	b.Branch = &value
+	return b
+}
+
+// WithRepositoryReference sets the RepositoryReference field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the RepositoryReference field is set to the value of the last call.
+func (b *EnvironmentApplyConfiguration) WithRepositoryReference(value *ObjectReferenceApplyConfiguration) *EnvironmentApplyConfiguration {
+	b.RepositoryReference = value
+	return b
+}
+
+// WithProposedRepositoryReference sets the ProposedRepositoryReference field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ProposedRepositoryReference field is set to the value of the last call.
+func (b *EnvironmentApplyConfiguration) WithProposedRepositoryReference(value *ObjectReferenceApplyConfiguration) *EnvironmentApplyConfiguration {
+	b.ProposedRepositoryReference = value
+	return b
+}
+
+// WithActiveRepositoryReference sets the ActiveRepositoryReference field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ActiveRepositoryReference field is set to the value of the last call.
+func (b *EnvironmentApplyConfiguration) WithActiveRepositoryReference(value *ObjectReferenceApplyConfiguration) *EnvironmentApplyConfiguration {
+	b.ActiveRepositoryReference = value
 	return b
 }
 

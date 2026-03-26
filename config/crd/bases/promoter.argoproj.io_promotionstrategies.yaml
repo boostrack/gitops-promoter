@@ -96,6 +96,20 @@ spec:
                       x-kubernetes-list-map-keys:
                       - key
                       x-kubernetes-list-type: map
+                    activeGitRepositoryRef:
+                      description: |-
+                        ActiveRepositoryReference overrides the repository for the active branch
+                        of this environment. When unset, gitRepositoryRef is used.
+                      properties:
+                        name:
+                          description: Name is the name of the object to refer to.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                          type: string
+                      required:
+                      - name
+                      type: object
                     autoMerge:
                       default: true
                       description: |-
@@ -107,6 +121,20 @@ spec:
                         environment.
                       minLength: 1
                       type: string
+                    gitRepositoryRef:
+                      description: |-
+                        RepositoryReference overrides spec.gitRepositoryRef for this environment.
+                        When unset, the PromotionStrategy-level gitRepositoryRef is used.
+                      properties:
+                        name:
+                          description: Name is the name of the object to refer to.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                          type: string
+                      required:
+                      - name
+                      type: object
                     proposedCommitStatuses:
                       description: |-
                         ProposedCommitStatuses are commit statuses describing a proposed dry commit, i.e. one that is not yet running
@@ -131,6 +159,20 @@ spec:
                       x-kubernetes-list-map-keys:
                       - key
                       x-kubernetes-list-type: map
+                    proposedGitRepositoryRef:
+                      description: |-
+                        ProposedRepositoryReference overrides the repository for the proposed branch
+                        of this environment. When unset, gitRepositoryRef is used.
+                      properties:
+                        name:
+                          description: Name is the name of the object to refer to.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                          type: string
+                      required:
+                      - name
+                      type: object
                   required:
                   - branch
                   type: object

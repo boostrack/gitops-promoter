@@ -18,6 +18,8 @@ spec:
       autoMerge: true
     - branch: environment/staging
     - branch: environment/production
+      gitRepositoryRef:
+        name: promoter-testing-production
       activeCommitStatuses:
         - key: healthy
         - key: healthy-load

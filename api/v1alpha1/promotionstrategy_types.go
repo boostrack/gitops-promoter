@@ -66,6 +66,18 @@ type Environment struct {
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
 	Branch string `json:"branch"`
+	// RepositoryReference overrides spec.gitRepositoryRef for this environment.
+	// When unset, the PromotionStrategy-level gitRepositoryRef is used.
+	// +kubebuilder:validation:Optional
+	RepositoryReference *ObjectReference `json:"gitRepositoryRef,omitempty"`
+	// ProposedRepositoryReference overrides the repository for the proposed branch
+	// of this environment. When unset, gitRepositoryRef is used.
+	// +kubebuilder:validation:Optional
+	ProposedRepositoryReference *ObjectReference `json:"proposedGitRepositoryRef,omitempty"`
+	// ActiveRepositoryReference overrides the repository for the active branch
+	// of this environment. When unset, gitRepositoryRef is used.
+	// +kubebuilder:validation:Optional
+	ActiveRepositoryReference *ObjectReference `json:"activeGitRepositoryRef,omitempty"`
 	// AutoMerge determines whether the dry commit should be automatically merged into the next branch in the sequence.
 	// If false, the dry commit will be proposed but not merged.
 	// +kubebuilder:validation:Optional
@@ -98,6 +110,33 @@ func (e *Environment) GetAutoMerge() bool {
 		return true
 	}
 	return *e.AutoMerge
+}
+
+// GetRepositoryReference returns the environment repository reference if set,
+// otherwise it falls back to the PromotionStrategy-level repository reference.
+func (e *Environment) GetRepositoryReference(defaultRef ObjectReference) ObjectReference {
+	if e.RepositoryReference == nil {
+		return defaultRef
+	}
+	return *e.RepositoryReference
+}
+
+// GetProposedRepositoryReference returns the proposed repository reference if set,
+// otherwise it falls back to the given default repository reference.
+func (e *Environment) GetProposedRepositoryReference(defaultRef ObjectReference) ObjectReference {
+	if e.ProposedRepositoryReference == nil {
+		return defaultRef
+	}
+	return *e.ProposedRepositoryReference
+}
+
+// GetActiveRepositoryReference returns the active repository reference if set,
+// otherwise it falls back to the given default repository reference.
+func (e *Environment) GetActiveRepositoryReference(defaultRef ObjectReference) ObjectReference {
+	if e.ActiveRepositoryReference == nil {
+		return defaultRef
+	}
+	return *e.ActiveRepositoryReference
 }
 
 // CommitStatusSelector is used to select commit statuses by their key.

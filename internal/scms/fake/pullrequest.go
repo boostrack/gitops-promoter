@@ -56,13 +56,22 @@ func (pr *PullRequest) Create(ctx context.Context, title, head, base, descriptio
 		pullRequests = make(map[string]pullRequestProviderState)
 	}
 
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	sourceGitRepo, err := pr.getSourceGitRepo(ctx, pullRequest)
 	if err != nil {
-		return "", fmt.Errorf("failed to get GitRepository: %w", err)
+		return "", err
+	}
+	targetGitRepo, err := pr.getTargetGitRepo(ctx, pullRequest)
+	if err != nil {
+		return "", err
 	}
 
 	pullRequestCopy := pullRequest.DeepCopy()
-	if p, ok := pullRequests[pr.getMapKey(pullRequest, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name)]; ok {
+	prKey := pr.getMapKey(
+		pullRequest,
+		sourceGitRepo.Spec.Fake.Owner, sourceGitRepo.Spec.Fake.Name,
+		targetGitRepo.Spec.Fake.Owner, targetGitRepo.Spec.Fake.Name,
+	)
+	if p, ok := pullRequests[prKey]; ok {
 		logger.Info("Pull request already exists", "id", p.id, "pullRequestSpec", pullRequest.Spec, "pullRequestStatus", pullRequest.Status)
 		if p.state == v1alpha1.PullRequestOpen {
 			return id, errors.New("pull request already exists and is open")
@@ -73,7 +82,7 @@ func (pr *PullRequest) Create(ctx context.Context, title, head, base, descriptio
 	}
 
 	id = strconv.Itoa(len(pullRequests) + 1)
-	pullRequests[pr.getMapKey(*pullRequestCopy, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name)] = pullRequestProviderState{
+	pullRequests[prKey] = pullRequestProviderState{
 		id:    id,
 		state: v1alpha1.PullRequestOpen,
 	}
@@ -93,14 +102,22 @@ func (pr *PullRequest) Close(ctx context.Context, pullRequest v1alpha1.PullReque
 		return errors.New("cannot close pull request: status.id is empty")
 	}
 
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	sourceGitRepo, err := pr.getSourceGitRepo(ctx, pullRequest)
 	if err != nil {
-		return fmt.Errorf("failed to get GitRepository: %w", err)
+		return err
+	}
+	targetGitRepo, err := pr.getTargetGitRepo(ctx, pullRequest)
+	if err != nil {
+		return err
 	}
 
 	mutexPR.Lock()
 	defer mutexPR.Unlock()
-	prKey := pr.getMapKey(pullRequest, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name)
+	prKey := pr.getMapKey(
+		pullRequest,
+		sourceGitRepo.Spec.Fake.Owner, sourceGitRepo.Spec.Fake.Name,
+		targetGitRepo.Spec.Fake.Owner, targetGitRepo.Spec.Fake.Name,
+	)
 	if _, ok := pullRequests[prKey]; !ok {
 		return errors.New("pull request not found")
 	}
@@ -130,14 +147,18 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 		panic("could not make temp dir for repo server")
 	}
 
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	sourceGitRepo, err := pr.getSourceGitRepo(ctx, pullRequest)
 	if err != nil {
-		return fmt.Errorf("failed to get GitRepository: %w", err)
+		return err
+	}
+	targetGitRepo, err := pr.getTargetGitRepo(ctx, pullRequest)
+	if err != nil {
+		return err
 	}
 
 	gitServerPort := 5000 + ginkgov2.GinkgoParallelProcess()
 	gitServerPortStr := strconv.Itoa(gitServerPort)
-	_, err = pr.runGitCmd(ctx, gitPath, "clone", "--verbose", "--progress", "--filter=blob:none", "-b", pullRequest.Spec.TargetBranch, fmt.Sprintf("http://localhost:%s/%s/%s", gitServerPortStr, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name), ".")
+	_, err = pr.runGitCmd(ctx, gitPath, "clone", "--verbose", "--progress", "--filter=blob:none", "-b", pullRequest.Spec.TargetBranch, fmt.Sprintf("http://localhost:%s/%s/%s", gitServerPortStr, targetGitRepo.Spec.Fake.Owner, targetGitRepo.Spec.Fake.Name), ".")
 	if err != nil {
 		return err
 	}
@@ -164,8 +185,24 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 		return fmt.Errorf("failed to fetch all: %w", err)
 	}
 
+	sourceBranchRef := "origin/" + pullRequest.Spec.SourceBranch
+	if sourceGitRepo.Spec.Fake.Owner != targetGitRepo.Spec.Fake.Owner || sourceGitRepo.Spec.Fake.Name != targetGitRepo.Spec.Fake.Name {
+		_, err = pr.runGitCmd(
+			ctx, gitPath, "remote", "add", "source",
+			fmt.Sprintf("http://localhost:%s/%s/%s", gitServerPortStr, sourceGitRepo.Spec.Fake.Owner, sourceGitRepo.Spec.Fake.Name),
+		)
+		if err != nil {
+			return fmt.Errorf("failed to add source remote: %w", err)
+		}
+		_, err = pr.runGitCmd(ctx, gitPath, "fetch", "source", pullRequest.Spec.SourceBranch)
+		if err != nil {
+			return fmt.Errorf("failed to fetch source branch: %w", err)
+		}
+		sourceBranchRef = "source/" + pullRequest.Spec.SourceBranch
+	}
+
 	// Verify that the source branch HEAD matches the expected merge SHA
-	actualSha, err := pr.runGitCmd(ctx, gitPath, "rev-parse", "origin/"+pullRequest.Spec.SourceBranch)
+	actualSha, err := pr.runGitCmd(ctx, gitPath, "rev-parse", sourceBranchRef)
 	if err != nil {
 		return fmt.Errorf("failed to get SHA of source branch: %w", err)
 	}
@@ -181,12 +218,12 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 	}
 	beforeSha = strings.TrimSpace(beforeSha)
 
-	_, err = pr.runGitCmd(ctx, gitPath, "merge", "--no-ff", "origin/"+pullRequest.Spec.SourceBranch, "-m", pullRequest.Spec.Commit.Message)
+	_, err = pr.runGitCmd(ctx, gitPath, "merge", "--no-ff", sourceBranchRef, "-m", pullRequest.Spec.Commit.Message)
 	if err != nil {
 		return err
 	}
 
-	_, err = pr.runGitCmd(ctx, gitPath, "push")
+	_, err = pr.runGitCmd(ctx, gitPath, "push", "origin", "HEAD:"+pullRequest.Spec.TargetBranch)
 	if err != nil {
 		return err
 	}
@@ -198,7 +235,11 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 
 	mutexPR.Lock()
 	defer mutexPR.Unlock()
-	prKey := pr.getMapKey(pullRequest, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name)
+	prKey := pr.getMapKey(
+		pullRequest,
+		sourceGitRepo.Spec.Fake.Owner, sourceGitRepo.Spec.Fake.Name,
+		targetGitRepo.Spec.Fake.Owner, targetGitRepo.Spec.Fake.Name,
+	)
 
 	if _, ok := pullRequests[prKey]; !ok {
 		return errors.New("pull request not found")
@@ -225,26 +266,43 @@ func (pr *PullRequest) findOpen(ctx context.Context, pullRequest v1alpha1.PullRe
 		return false, ""
 	}
 
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	sourceGitRepo, err := pr.getSourceGitRepo(ctx, pullRequest)
 	if err != nil {
-		log.FromContext(ctx).Error(err, "failed to get GitRepository")
+		log.FromContext(ctx).Error(err, "failed to get source GitRepository")
+		return false, ""
+	}
+	targetGitRepo, err := pr.getTargetGitRepo(ctx, pullRequest)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "failed to get target GitRepository")
 		return false, ""
 	}
 
-	pullRequestState, ok := pullRequests[pr.getMapKey(pullRequest, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name)]
+	pullRequestState, ok := pullRequests[pr.getMapKey(
+		pullRequest,
+		sourceGitRepo.Spec.Fake.Owner, sourceGitRepo.Spec.Fake.Name,
+		targetGitRepo.Spec.Fake.Owner, targetGitRepo.Spec.Fake.Name,
+	)]
 	return ok && pullRequestState.state == v1alpha1.PullRequestOpen, pullRequestState.id
 }
 
-func (pr *PullRequest) getMapKey(pullRequest v1alpha1.PullRequest, owner, name string) string {
-	return fmt.Sprintf("%s/%s/%s/%s", owner, name, pullRequest.Spec.SourceBranch, pullRequest.Spec.TargetBranch)
+func (pr *PullRequest) getMapKey(pullRequest v1alpha1.PullRequest, sourceOwner, sourceName, targetOwner, targetName string) string {
+	return fmt.Sprintf(
+		"%s/%s->%s/%s/%s/%s",
+		sourceOwner, sourceName, targetOwner, targetName,
+		pullRequest.Spec.SourceBranch, pullRequest.Spec.TargetBranch,
+	)
 }
 
 // DeletePullRequest deletes a pull request from the fake provider's internal map.
 // This is used for testing to simulate externally merged/closed PRs.
 func (pr *PullRequest) DeletePullRequest(ctx context.Context, pullRequest v1alpha1.PullRequest) error {
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	sourceGitRepo, err := pr.getSourceGitRepo(ctx, pullRequest)
 	if err != nil {
-		return fmt.Errorf("failed to get GitRepository: %w", err)
+		return err
+	}
+	targetGitRepo, err := pr.getTargetGitRepo(ctx, pullRequest)
+	if err != nil {
+		return err
 	}
 
 	mutexPR.Lock()
@@ -252,7 +310,11 @@ func (pr *PullRequest) DeletePullRequest(ctx context.Context, pullRequest v1alph
 	if pullRequests == nil {
 		return nil
 	}
-	prKey := pr.getMapKey(pullRequest, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name)
+	prKey := pr.getMapKey(
+		pullRequest,
+		sourceGitRepo.Spec.Fake.Owner, sourceGitRepo.Spec.Fake.Name,
+		targetGitRepo.Spec.Fake.Owner, targetGitRepo.Spec.Fake.Name,
+	)
 	delete(pullRequests, prKey)
 	return nil
 }
@@ -350,16 +412,42 @@ func (pr *PullRequest) runGitCmd(ctx context.Context, gitPath string, args ...st
 func (pr *PullRequest) GetUrl(ctx context.Context, pullRequest v1alpha1.PullRequest) (string, error) {
 	logger := log.FromContext(ctx)
 
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	sourceGitRepo, err := pr.getSourceGitRepo(ctx, pullRequest)
 	if err != nil {
-		return "", fmt.Errorf("failed to get GitRepository: %w", err)
+		return "", err
+	}
+	targetGitRepo, err := pr.getTargetGitRepo(ctx, pullRequest)
+	if err != nil {
+		return "", err
 	}
 
-	prKey := pr.getMapKey(pullRequest, gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name)
+	prKey := pr.getMapKey(
+		pullRequest,
+		sourceGitRepo.Spec.Fake.Owner, sourceGitRepo.Spec.Fake.Name,
+		targetGitRepo.Spec.Fake.Owner, targetGitRepo.Spec.Fake.Name,
+	)
 	if prState, ok := pullRequests[prKey]; ok {
-		return fmt.Sprintf("http://localhost:5000/%s/%s/pull/%s", gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name, prState.id), nil
+		return fmt.Sprintf("http://localhost:5000/%s/%s/pull/%s", targetGitRepo.Spec.Fake.Owner, targetGitRepo.Spec.Fake.Name, prState.id), nil
 	}
 
 	logger.Info("Pull request not found", "pullRequest", pullRequest)
 	return "", errors.New("pull request not found")
+}
+
+func (pr *PullRequest) getSourceGitRepo(ctx context.Context, pullRequest v1alpha1.PullRequest) (*v1alpha1.GitRepository, error) {
+	sourceRepoRef := pullRequest.Spec.GetSourceRepositoryReference()
+	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: sourceRepoRef.Name})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get source GitRepository %q: %w", sourceRepoRef.Name, err)
+	}
+	return gitRepo, nil
+}
+
+func (pr *PullRequest) getTargetGitRepo(ctx context.Context, pullRequest v1alpha1.PullRequest) (*v1alpha1.GitRepository, error) {
+	targetRepoRef := pullRequest.Spec.GetTargetRepositoryReference()
+	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: targetRepoRef.Name})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get target GitRepository %q: %w", targetRepoRef.Name, err)
+	}
+	return gitRepo, nil
 }

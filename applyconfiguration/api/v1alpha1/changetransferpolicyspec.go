@@ -26,6 +26,12 @@ package v1alpha1
 type ChangeTransferPolicySpecApplyConfiguration struct {
 	// RepositoryReference what repository to open the PR on.
 	RepositoryReference *ObjectReferenceApplyConfiguration `json:"gitRepositoryRef,omitempty"`
+	// ProposedRepositoryReference is the repository containing the proposed branch.
+	// Defaults to gitRepositoryRef when unset.
+	ProposedRepositoryReference *ObjectReferenceApplyConfiguration `json:"proposedGitRepositoryRef,omitempty"`
+	// ActiveRepositoryReference is the repository containing the active branch.
+	// Defaults to gitRepositoryRef when unset.
+	ActiveRepositoryReference *ObjectReferenceApplyConfiguration `json:"activeGitRepositoryRef,omitempty"`
 	// ProposedBranch staging hydrated branch
 	ProposedBranch *string `json:"proposedBranch,omitempty"`
 	// ActiveBranch staging hydrated branch
@@ -48,6 +54,22 @@ func ChangeTransferPolicySpec() *ChangeTransferPolicySpecApplyConfiguration {
 // If called multiple times, the RepositoryReference field is set to the value of the last call.
 func (b *ChangeTransferPolicySpecApplyConfiguration) WithRepositoryReference(value *ObjectReferenceApplyConfiguration) *ChangeTransferPolicySpecApplyConfiguration {
 	b.RepositoryReference = value
+	return b
+}
+
+// WithProposedRepositoryReference sets the ProposedRepositoryReference field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ProposedRepositoryReference field is set to the value of the last call.
+func (b *ChangeTransferPolicySpecApplyConfiguration) WithProposedRepositoryReference(value *ObjectReferenceApplyConfiguration) *ChangeTransferPolicySpecApplyConfiguration {
+	b.ProposedRepositoryReference = value
+	return b
+}
+
+// WithActiveRepositoryReference sets the ActiveRepositoryReference field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ActiveRepositoryReference field is set to the value of the last call.
+func (b *ChangeTransferPolicySpecApplyConfiguration) WithActiveRepositoryReference(value *ObjectReferenceApplyConfiguration) *ChangeTransferPolicySpecApplyConfiguration {
+	b.ActiveRepositoryReference = value
 	return b
 }
 

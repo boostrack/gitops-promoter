@@ -325,14 +325,29 @@ func (r *PullRequestReconciler) SetupWithManager(ctx context.Context, mgr ctrl.M
 }
 
 func (r *PullRequestReconciler) getPullRequestProvider(ctx context.Context, pr promoterv1alpha1.PullRequest) (scms.PullRequestProvider, error) {
-	scmProvider, secret, err := utils.GetScmProviderAndSecretFromRepositoryReference(ctx, r.Client, r.SettingsMgr.GetControllerNamespace(), pr.Spec.RepositoryReference, &pr)
+	targetRepoRef := pr.Spec.GetTargetRepositoryReference()
+	sourceRepoRef := pr.Spec.GetSourceRepositoryReference()
+
+	scmProvider, secret, err := utils.GetScmProviderAndSecretFromRepositoryReference(ctx, r.Client, r.SettingsMgr.GetControllerNamespace(), targetRepoRef, &pr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get ScmProvider and secret: %w", err)
 	}
 
-	gitRepository, err := utils.GetGitRepositoryFromObjectKey(ctx, r.Client, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.RepositoryReference.Name})
+	gitRepository, err := utils.GetGitRepositoryFromObjectKey(ctx, r.Client, client.ObjectKey{Namespace: pr.Namespace, Name: targetRepoRef.Name})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get GitRepository: %w", err)
+	}
+
+	// Cross-repo PRs must stay within the same SCM provider type.
+	if sourceRepoRef.Name != targetRepoRef.Name {
+		sourceScmProvider, _, sourceErr := utils.GetScmProviderAndSecretFromRepositoryReference(
+			ctx, r.Client, r.SettingsMgr.GetControllerNamespace(), sourceRepoRef, &pr)
+		if sourceErr != nil {
+			return nil, fmt.Errorf("failed to get source ScmProvider and secret: %w", sourceErr)
+		}
+		if sourceScmProvider.GetName() != scmProvider.GetName() {
+			return nil, fmt.Errorf("cross-repo PR requires source and target repositories to use the same ScmProvider: source=%q target=%q", sourceScmProvider.GetName(), scmProvider.GetName())
+		}
 	}
 
 	switch {
@@ -341,12 +356,24 @@ func (r *PullRequestReconciler) getPullRequestProvider(ctx context.Context, pr p
 	case scmProvider.GetSpec().GitLab != nil:
 		return gitlab.NewGitlabPullRequestProvider(r.Client, *secret, scmProvider.GetSpec().GitLab.Domain) //nolint:wrapcheck // provider factory returns descriptive errors
 	case scmProvider.GetSpec().BitbucketCloud != nil:
+		if sourceRepoRef.Name != targetRepoRef.Name {
+			return nil, fmt.Errorf("cross-repo PR is not supported for Bitbucket Cloud provider")
+		}
 		return bitbucket_cloud.NewBitbucketCloudPullRequestProvider(r.Client, *secret) //nolint:wrapcheck // provider factory returns descriptive errors
 	case scmProvider.GetSpec().Forgejo != nil:
+		if sourceRepoRef.Name != targetRepoRef.Name {
+			return nil, fmt.Errorf("cross-repo PR is not supported for Forgejo provider")
+		}
 		return forgejo.NewForgejoPullRequestProvider(r.Client, *secret, scmProvider.GetSpec().Forgejo.Domain) //nolint:wrapcheck // provider factory returns descriptive errors
 	case scmProvider.GetSpec().Gitea != nil:
+		if sourceRepoRef.Name != targetRepoRef.Name {
+			return nil, fmt.Errorf("cross-repo PR is not supported for Gitea provider")
+		}
 		return gitea.NewGiteaPullRequestProvider(r.Client, *secret, scmProvider.GetSpec().Gitea.Domain) //nolint:wrapcheck // provider factory returns descriptive errors
 	case scmProvider.GetSpec().AzureDevOps != nil:
+		if sourceRepoRef.Name != targetRepoRef.Name {
+			return nil, fmt.Errorf("cross-repo PR is not supported for Azure DevOps provider")
+		}
 		return azuredevops.NewAzdoPullRequestProvider(r.Client, *secret, scmProvider, scmProvider.GetSpec().AzureDevOps.Organization) //nolint:wrapcheck,contextcheck // provider factory returns descriptive errors
 	case scmProvider.GetSpec().Fake != nil:
 		return fake.NewFakePullRequestProvider(r.Client), nil

@@ -31,6 +31,14 @@ type PullRequestSpec struct {
 	// RepositoryReference indicates what repository to open the PR on.
 	// +kubebuilder:validation:Required
 	RepositoryReference ObjectReference `json:"gitRepositoryRef"`
+	// SourceRepositoryReference is the repository containing sourceBranch.
+	// Defaults to gitRepositoryRef when unset.
+	// +kubebuilder:validation:Optional
+	SourceRepositoryReference *ObjectReference `json:"sourceGitRepositoryRef,omitempty"`
+	// TargetRepositoryReference is the repository containing targetBranch.
+	// Defaults to gitRepositoryRef when unset.
+	// +kubebuilder:validation:Optional
+	TargetRepositoryReference *ObjectReference `json:"targetGitRepositoryRef,omitempty"`
 	// Title is the title of the pull request.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
@@ -61,6 +69,22 @@ type PullRequestSpec struct {
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:Enum=closed;merged;open
 	State PullRequestState `json:"state"`
+}
+
+// GetSourceRepositoryReference returns the source repository reference, falling back to RepositoryReference.
+func (s *PullRequestSpec) GetSourceRepositoryReference() ObjectReference {
+	if s.SourceRepositoryReference == nil {
+		return s.RepositoryReference
+	}
+	return *s.SourceRepositoryReference
+}
+
+// GetTargetRepositoryReference returns the target repository reference, falling back to RepositoryReference.
+func (s *PullRequestSpec) GetTargetRepositoryReference() ObjectReference {
+	if s.TargetRepositoryReference == nil {
+		return s.RepositoryReference
+	}
+	return *s.TargetRepositoryReference
 }
 
 // CommitConfiguration defines the commit configuration for how we will merge/squash/etc the pull request.

@@ -143,6 +143,136 @@ var _ = Describe("PromotionStrategy Controller", func() {
 				_ = k8sClient.Delete(ctx, promotionStrategy)
 			})
 
+			It("should allow environment-specific gitRepositoryRef overrides", func() {
+				overrideRepoName := name + "-production"
+				setupInitialTestGitRepoOnServer(ctx, overrideRepoName, overrideRepoName)
+
+				overrideRepo := &promoterv1alpha1.GitRepository{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      overrideRepoName,
+						Namespace: "default",
+					},
+					Spec: promoterv1alpha1.GitRepositorySpec{
+						Fake: &promoterv1alpha1.FakeRepo{
+							Owner: overrideRepoName,
+							Name:  overrideRepoName,
+						},
+						ScmProviderRef: promoterv1alpha1.ScmProviderObjectReference{
+							Kind: promoterv1alpha1.ScmProviderKind,
+							Name: name,
+						},
+					},
+				}
+				Expect(k8sClient.Create(ctx, overrideRepo)).To(Succeed())
+				DeferCleanup(func() {
+					_ = k8sClient.Delete(ctx, overrideRepo)
+				})
+
+				Eventually(func(g Gomega) {
+					var ps promoterv1alpha1.PromotionStrategy
+					err := k8sClient.Get(ctx, typeNamespacedName, &ps)
+					g.Expect(err).To(Succeed())
+					ps.Spec.Environments[2].RepositoryReference = &promoterv1alpha1.ObjectReference{Name: overrideRepoName}
+					err = k8sClient.Update(ctx, &ps)
+					g.Expect(err).To(Succeed())
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				Eventually(func(g Gomega) {
+					var ctpDev, ctpStaging, ctpProd promoterv1alpha1.ChangeTransferPolicy
+					err := k8sClient.Get(ctx, types.NamespacedName{
+						Name:      utils.KubeSafeUniqueName(ctx, utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[0].Branch)),
+						Namespace: typeNamespacedName.Namespace,
+					}, &ctpDev)
+					g.Expect(err).To(Succeed())
+
+					err = k8sClient.Get(ctx, types.NamespacedName{
+						Name:      utils.KubeSafeUniqueName(ctx, utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[1].Branch)),
+						Namespace: typeNamespacedName.Namespace,
+					}, &ctpStaging)
+					g.Expect(err).To(Succeed())
+
+					err = k8sClient.Get(ctx, types.NamespacedName{
+						Name:      utils.KubeSafeUniqueName(ctx, utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Namespace: typeNamespacedName.Namespace,
+					}, &ctpProd)
+					g.Expect(err).To(Succeed())
+
+					g.Expect(ctpDev.Spec.RepositoryReference.Name).To(Equal(name))
+					g.Expect(ctpStaging.Spec.RepositoryReference.Name).To(Equal(name))
+					g.Expect(ctpProd.Spec.RepositoryReference.Name).To(Equal(overrideRepoName))
+				}, constants.EventuallyTimeout).Should(Succeed())
+			})
+
+			It("should allow environment-specific proposed and active gitRepositoryRef overrides", func() {
+				proposedRepoName := name + "-proposed"
+				activeRepoName := name + "-active"
+				setupInitialTestGitRepoOnServer(ctx, proposedRepoName, proposedRepoName)
+				setupInitialTestGitRepoOnServer(ctx, activeRepoName, activeRepoName)
+
+				proposedRepo := &promoterv1alpha1.GitRepository{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      proposedRepoName,
+						Namespace: "default",
+					},
+					Spec: promoterv1alpha1.GitRepositorySpec{
+						Fake: &promoterv1alpha1.FakeRepo{
+							Owner: proposedRepoName,
+							Name:  proposedRepoName,
+						},
+						ScmProviderRef: promoterv1alpha1.ScmProviderObjectReference{
+							Kind: promoterv1alpha1.ScmProviderKind,
+							Name: name,
+						},
+					},
+				}
+				activeRepo := &promoterv1alpha1.GitRepository{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      activeRepoName,
+						Namespace: "default",
+					},
+					Spec: promoterv1alpha1.GitRepositorySpec{
+						Fake: &promoterv1alpha1.FakeRepo{
+							Owner: activeRepoName,
+							Name:  activeRepoName,
+						},
+						ScmProviderRef: promoterv1alpha1.ScmProviderObjectReference{
+							Kind: promoterv1alpha1.ScmProviderKind,
+							Name: name,
+						},
+					},
+				}
+				Expect(k8sClient.Create(ctx, proposedRepo)).To(Succeed())
+				Expect(k8sClient.Create(ctx, activeRepo)).To(Succeed())
+				DeferCleanup(func() {
+					_ = k8sClient.Delete(ctx, proposedRepo)
+					_ = k8sClient.Delete(ctx, activeRepo)
+				})
+
+				Eventually(func(g Gomega) {
+					var ps promoterv1alpha1.PromotionStrategy
+					err := k8sClient.Get(ctx, typeNamespacedName, &ps)
+					g.Expect(err).To(Succeed())
+					ps.Spec.Environments[2].ProposedRepositoryReference = &promoterv1alpha1.ObjectReference{Name: proposedRepoName}
+					ps.Spec.Environments[2].ActiveRepositoryReference = &promoterv1alpha1.ObjectReference{Name: activeRepoName}
+					err = k8sClient.Update(ctx, &ps)
+					g.Expect(err).To(Succeed())
+				}, constants.EventuallyTimeout).Should(Succeed())
+
+				Eventually(func(g Gomega) {
+					var ctpProd promoterv1alpha1.ChangeTransferPolicy
+					err := k8sClient.Get(ctx, types.NamespacedName{
+						Name:      utils.KubeSafeUniqueName(ctx, utils.GetChangeTransferPolicyName(promotionStrategy.Name, promotionStrategy.Spec.Environments[2].Branch)),
+						Namespace: typeNamespacedName.Namespace,
+					}, &ctpProd)
+					g.Expect(err).To(Succeed())
+					g.Expect(ctpProd.Spec.RepositoryReference.Name).To(Equal(name))
+					g.Expect(ctpProd.Spec.ProposedRepositoryReference).NotTo(BeNil())
+					g.Expect(ctpProd.Spec.ActiveRepositoryReference).NotTo(BeNil())
+					g.Expect(ctpProd.Spec.ProposedRepositoryReference.Name).To(Equal(proposedRepoName))
+					g.Expect(ctpProd.Spec.ActiveRepositoryReference.Name).To(Equal(activeRepoName))
+				}, constants.EventuallyTimeout).Should(Succeed())
+			})
+
 			It("should successfully reconcile the resource", func() {
 				By("Checking that all the ChangeTransferPolicies are created and PRs are created and in their proper state with updated statuses and proper sha's")
 				Eventually(func(g Gomega) {

@@ -124,41 +124,48 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	// Remove any existing Ready condition. We want to start fresh.
 	meta.RemoveStatusCondition(ctp.GetConditions(), string(promoterConditions.Ready))
 
-	scmProvider, secret, err := utils.GetScmProviderAndSecretFromRepositoryReference(ctx, r.Client, r.SettingsMgr.GetControllerNamespace(), ctp.Spec.RepositoryReference, &ctp)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to get ScmProvider and secret for repo %q: %w", ctp.Spec.RepositoryReference.Name, err)
-	}
+	proposedRepoRef := ctp.Spec.GetProposedRepositoryReference()
+	activeRepoRef := ctp.Spec.GetActiveRepositoryReference()
 
-	gitAuthProvider, err := gitauth.CreateGitOperationsProvider(ctx, r.Client, scmProvider, secret, client.ObjectKey{Namespace: ctp.Namespace, Name: ctp.Spec.RepositoryReference.Name})
+	proposedGitOps, err := r.getGitOperationsForRepoRef(ctx, &ctp, proposedRepoRef, ctp.Spec.ProposedBranch)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to create git auth provider for ScmProvider %q: %w", scmProvider.GetName(), err)
+		return ctrl.Result{}, fmt.Errorf("failed to initialize proposed git operations for repo %q: %w", proposedRepoRef.Name, err)
 	}
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, r.Client, client.ObjectKey{Namespace: ctp.GetNamespace(), Name: ctp.Spec.RepositoryReference.Name})
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to get GitRepository: %w", err)
+	activeGitOps := proposedGitOps
+	if activeRepoRef.Name != proposedRepoRef.Name {
+		activeGitOps, err = r.getGitOperationsForRepoRef(ctx, &ctp, activeRepoRef, ctp.Spec.ActiveBranch)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to initialize active git operations for repo %q: %w", activeRepoRef.Name, err)
+		}
 	}
-	gitOperations := git.NewEnvironmentOperations(gitRepo, gitAuthProvider, ctp.Spec.ActiveBranch)
 
 	// TODO: could probably short circuit the clone and use an ls-remote to compare the sha's of the current ctp status,
 	// this would help with slamming the git provider with clone requests on controller restarts.
-
-	err = gitOperations.CloneRepo(ctx)
+	err = proposedGitOps.CloneRepo(ctx)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to clone repo %q: %w", ctp.Spec.RepositoryReference.Name, err)
+		return ctrl.Result{}, fmt.Errorf("failed to clone proposed repo %q: %w", proposedRepoRef.Name, err)
+	}
+	err = proposedGitOps.FetchNotes(ctx)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to fetch git notes for proposed repo %q: %w", proposedRepoRef.Name, err)
+	}
+	if activeGitOps != proposedGitOps {
+		err = activeGitOps.CloneRepo(ctx)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to clone active repo %q: %w", activeRepoRef.Name, err)
+		}
+		err = activeGitOps.FetchNotes(ctx)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to fetch git notes for active repo %q: %w", activeRepoRef.Name, err)
+		}
 	}
 
-	// Fetch git notes for hydrator metadata (used to track hydration completion)
-	err = gitOperations.FetchNotes(ctx)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to fetch git notes: %w", err)
-	}
-
-	err = r.calculateStatus(ctx, &ctp, gitOperations)
+	err = r.calculateStatus(ctx, &ctp, activeGitOps, proposedGitOps)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to calculate ChangeTransferPolicy status: %w", err)
 	}
 
-	err = r.gitMergeStrategyOurs(ctx, gitOperations, &ctp)
+	err = r.gitMergeStrategyOurs(ctx, activeGitOps, proposedGitOps, &ctp)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to git merge for conflict resolution: %w", err)
 	}
@@ -182,7 +189,7 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	}
 
 	// calculateHistory is done at a best effort so we do not return any errors here, we just log them instead.
-	r.calculateHistory(ctx, &ctp, gitOperations)
+	r.calculateHistory(ctx, &ctp, activeGitOps, proposedGitOps)
 
 	requeueDuration, err := settings.GetRequeueDuration[promoterv1alpha1.ChangeTransferPolicyConfiguration](ctx, r.SettingsMgr)
 	if err != nil {
@@ -194,14 +201,45 @@ func (r *ChangeTransferPolicyReconciler) Reconcile(ctx context.Context, req ctrl
 	}, nil
 }
 
+func (r *ChangeTransferPolicyReconciler) getGitOperationsForRepoRef(
+	ctx context.Context,
+	ctp *promoterv1alpha1.ChangeTransferPolicy,
+	repoRef promoterv1alpha1.ObjectReference,
+	branch string,
+) (*git.EnvironmentOperations, error) {
+	scmProvider, secret, err := utils.GetScmProviderAndSecretFromRepositoryReference(
+		ctx, r.Client, r.SettingsMgr.GetControllerNamespace(), repoRef, ctp)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get ScmProvider and secret for repo %q: %w", repoRef.Name, err)
+	}
+
+	gitAuthProvider, err := gitauth.CreateGitOperationsProvider(
+		ctx, r.Client, scmProvider, secret, client.ObjectKey{Namespace: ctp.Namespace, Name: repoRef.Name})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create git auth provider for ScmProvider %q: %w", scmProvider.GetName(), err)
+	}
+
+	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, r.Client, client.ObjectKey{Namespace: ctp.GetNamespace(), Name: repoRef.Name})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get GitRepository %q: %w", repoRef.Name, err)
+	}
+
+	return git.NewEnvironmentOperations(gitRepo, gitAuthProvider, branch), nil
+}
+
 // calculateHistory this function calculates the history by getting the first parents on the active branch and using the trailers to reconstruct the history.
 // calculateHistory calculates the history by getting the first parents on the active branch and using the trailers to reconstruct the history.
 // This function is best effort and will log errors but continue processing if it encounters issues with individual commits. This is because history is stored in git
 // in order to get out of a bad state requires re-writing git history or pushing a bunch of commits greater than the max history limit.
-func (r *ChangeTransferPolicyReconciler) calculateHistory(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gitOperations *git.EnvironmentOperations) {
+func (r *ChangeTransferPolicyReconciler) calculateHistory(
+	ctx context.Context,
+	ctp *promoterv1alpha1.ChangeTransferPolicy,
+	activeGitOperations *git.EnvironmentOperations,
+	proposedGitOperations *git.EnvironmentOperations,
+) {
 	logger := log.FromContext(ctx)
 
-	shaListActive, err := gitOperations.GetRevListFirstParent(ctx, "origin/"+ctp.Spec.ActiveBranch, 5)
+	shaListActive, err := activeGitOperations.GetRevListFirstParent(ctx, "origin/"+ctp.Spec.ActiveBranch, 5)
 	if err != nil {
 		logger.V(4).Info("failed to get rev-list commit history for active branch", "branch", ctp.Spec.ActiveBranch, "err", err)
 		return
@@ -210,7 +248,7 @@ func (r *ChangeTransferPolicyReconciler) calculateHistory(ctx context.Context, c
 
 	history := make([]promoterv1alpha1.History, 0, len(shaListActive))
 	for _, sha := range shaListActive {
-		historyEntry, shouldInclude, err := r.buildHistoryEntry(ctx, sha, gitOperations)
+		historyEntry, shouldInclude, err := r.buildHistoryEntry(ctx, sha, activeGitOperations, proposedGitOperations)
 		if err != nil {
 			logger.V(4).Info("failed to build history entry", "sha", sha, "err", err)
 			continue
@@ -225,8 +263,13 @@ func (r *ChangeTransferPolicyReconciler) calculateHistory(ctx context.Context, c
 }
 
 // buildHistoryEntry creates a single history entry for the given SHA
-func (r *ChangeTransferPolicyReconciler) buildHistoryEntry(ctx context.Context, sha string, gitOperations *git.EnvironmentOperations) (promoterv1alpha1.History, bool, error) {
-	activeTrailers, err := gitOperations.GetTrailers(ctx, sha)
+func (r *ChangeTransferPolicyReconciler) buildHistoryEntry(
+	ctx context.Context,
+	sha string,
+	activeGitOperations *git.EnvironmentOperations,
+	proposedGitOperations *git.EnvironmentOperations,
+) (promoterv1alpha1.History, bool, error) {
+	activeTrailers, err := activeGitOperations.GetTrailers(ctx, sha)
 	if err != nil {
 		return promoterv1alpha1.History{}, false, fmt.Errorf("failed to get trailers for SHA %q: %w", sha, err)
 	}
@@ -237,8 +280,8 @@ func (r *ChangeTransferPolicyReconciler) buildHistoryEntry(ctx context.Context, 
 		PullRequest: &promoterv1alpha1.PullRequestCommonStatus{},
 	}
 
-	r.populateActiveMetadata(ctx, &historyEntry, sha, gitOperations)
-	r.populateProposedMetadata(ctx, &historyEntry, activeTrailers, gitOperations)
+	r.populateActiveMetadata(ctx, &historyEntry, sha, activeGitOperations)
+	r.populateProposedMetadata(ctx, &historyEntry, activeTrailers, proposedGitOperations)
 	r.populatePullRequestMetadata(ctx, &historyEntry, activeTrailers)
 	r.populateCommitStatuses(ctx, &historyEntry, activeTrailers)
 
@@ -516,12 +559,17 @@ func (r *ChangeTransferPolicyReconciler) SetupWithManager(ctx context.Context, m
 	return nil
 }
 
-func (r *ChangeTransferPolicyReconciler) calculateStatus(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gitOperations *git.EnvironmentOperations) error {
+func (r *ChangeTransferPolicyReconciler) calculateStatus(
+	ctx context.Context,
+	ctp *promoterv1alpha1.ChangeTransferPolicy,
+	activeGitOperations *git.EnvironmentOperations,
+	proposedGitOperations *git.EnvironmentOperations,
+) error {
 	logger := log.FromContext(ctx)
 
 	// TODO: consider parallelizing parts of this function that are network-bound work.
 
-	proposedShas, err := gitOperations.GetBranchShas(ctx, ctp.Spec.ProposedBranch)
+	proposedShas, err := proposedGitOperations.GetBranchShas(ctx, ctp.Spec.ProposedBranch)
 	if err != nil {
 		// If the proposed branch doesn't exist, it's likely because the hydrator hasn't run yet
 		if strings.Contains(err.Error(), "couldn't find remote ref") {
@@ -530,7 +578,7 @@ func (r *ChangeTransferPolicyReconciler) calculateStatus(ctx context.Context, ct
 		return fmt.Errorf("failed to get SHAs for proposed branch %q: %w", ctp.Spec.ProposedBranch, err)
 	}
 
-	activeShas, err := gitOperations.GetBranchShas(ctx, ctp.Spec.ActiveBranch)
+	activeShas, err := activeGitOperations.GetBranchShas(ctx, ctp.Spec.ActiveBranch)
 	if err != nil {
 		return fmt.Errorf("failed to get SHAs for active branch %q: %w", ctp.Spec.ActiveBranch, err)
 	}
@@ -540,7 +588,7 @@ func (r *ChangeTransferPolicyReconciler) calculateStatus(ctx context.Context, ct
 		ctp.Spec.ProposedBranch: proposedShas,
 	})
 
-	err = r.setCommitMetadata(ctx, ctp, gitOperations, activeShas.Hydrated, proposedShas.Hydrated)
+	err = r.setCommitMetadata(ctx, ctp, activeGitOperations, proposedGitOperations, activeShas.Hydrated, proposedShas.Hydrated)
 	if err != nil {
 		return fmt.Errorf("failed to set commit metadata: %w", err)
 	}
@@ -605,28 +653,34 @@ func (e *TooManyMatchingShaError) Error() string {
 	return msg.String()
 }
 
-func (r *ChangeTransferPolicyReconciler) setCommitMetadata(ctx context.Context, ctp *promoterv1alpha1.ChangeTransferPolicy, gitOperations *git.EnvironmentOperations, activeHydratedSha, proposedHydratedSha string) error {
+func (r *ChangeTransferPolicyReconciler) setCommitMetadata(
+	ctx context.Context,
+	ctp *promoterv1alpha1.ChangeTransferPolicy,
+	activeGitOperations *git.EnvironmentOperations,
+	proposedGitOperations *git.EnvironmentOperations,
+	activeHydratedSha, proposedHydratedSha string,
+) error {
 	logger := log.FromContext(ctx)
 
-	activeCommitMetadata, err := gitOperations.GetShaMetadataFromFile(ctx, activeHydratedSha)
+	activeCommitMetadata, err := activeGitOperations.GetShaMetadataFromFile(ctx, activeHydratedSha)
 	if err != nil {
 		return fmt.Errorf("failed to get commit metadata for hydrated SHA %q: %w", activeHydratedSha, err)
 	}
 	ctp.Status.Active.Dry = activeCommitMetadata
 
-	proposedCommitMetadata, err := gitOperations.GetShaMetadataFromFile(ctx, proposedHydratedSha)
+	proposedCommitMetadata, err := proposedGitOperations.GetShaMetadataFromFile(ctx, proposedHydratedSha)
 	if err != nil {
 		return fmt.Errorf("failed to get commit metadata for hydrated SHA %q: %w", activeHydratedSha, err)
 	}
 	ctp.Status.Proposed.Dry = proposedCommitMetadata
 
-	activeCommitMetadata, err = gitOperations.GetShaMetadataFromGit(ctx, activeHydratedSha)
+	activeCommitMetadata, err = activeGitOperations.GetShaMetadataFromGit(ctx, activeHydratedSha)
 	if err != nil {
 		return fmt.Errorf("failed to get commit active metadata for hydrated SHA %q: %w", activeHydratedSha, err)
 	}
 	ctp.Status.Active.Hydrated = activeCommitMetadata
 	ctp.Status.Active.Hydrated.Body = removeKnownTrailers(ctp.Status.Active.Hydrated.Body)
-	proposedCommitMetadata, err = gitOperations.GetShaMetadataFromGit(ctx, proposedHydratedSha)
+	proposedCommitMetadata, err = proposedGitOperations.GetShaMetadataFromGit(ctx, proposedHydratedSha)
 	if err != nil {
 		return fmt.Errorf("failed to get commit proposed metadata for hydrated SHA %q: %w", proposedHydratedSha, err)
 	}
@@ -635,7 +689,7 @@ func (r *ChangeTransferPolicyReconciler) setCommitMetadata(ctx context.Context, 
 	// Read the git note for the proposed hydrated commit to get the Note.DrySha.
 	// This is used by downstream environments to verify that hydration is complete
 	// for a given dry commit before allowing promotion.
-	proposedNote, err := gitOperations.GetHydratorNote(ctx, proposedHydratedSha)
+	proposedNote, err := proposedGitOperations.GetHydratorNote(ctx, proposedHydratedSha)
 	if err != nil {
 		return fmt.Errorf("failed to get hydrator note for proposed hydrated SHA %q: %w", proposedHydratedSha, err)
 	}
@@ -918,30 +972,33 @@ func (r *ChangeTransferPolicyReconciler) creatOrUpdatePullRequest(ctx context.Co
 	}
 
 	logger.V(4).Info("Proposed dry sha, does not match active", "proposedDrySha", ctp.Status.Proposed.Dry.Sha, "activeDrySha", ctp.Status.Active.Dry.Sha)
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, r.Client, client.ObjectKey{Namespace: ctp.Namespace, Name: ctp.Spec.RepositoryReference.Name})
+	sourceRepoRef := ctp.Spec.GetProposedRepositoryReference()
+	targetRepoRef := ctp.Spec.GetActiveRepositoryReference()
+
+	sourceGitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, r.Client, client.ObjectKey{Namespace: ctp.Namespace, Name: sourceRepoRef.Name})
 	if err != nil {
-		return nil, fmt.Errorf("failed to get GitRepository %q: %w", ctp.Spec.RepositoryReference.Name, err)
+		return nil, fmt.Errorf("failed to get source GitRepository %q: %w", sourceRepoRef.Name, err)
+	}
+	targetGitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, r.Client, client.ObjectKey{Namespace: ctp.Namespace, Name: targetRepoRef.Name})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get target GitRepository %q: %w", targetRepoRef.Name, err)
 	}
 
-	var prName string
-	switch {
-	case gitRepo.Spec.GitHub != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.GitHub.Owner, gitRepo.Spec.GitHub.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.GitLab != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.GitLab.Namespace, gitRepo.Spec.GitLab.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.Forgejo != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.Forgejo.Owner, gitRepo.Spec.Forgejo.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.Gitea != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.Gitea.Owner, gitRepo.Spec.Gitea.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.Fake != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.BitbucketCloud != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.BitbucketCloud.Owner, gitRepo.Spec.BitbucketCloud.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	case gitRepo.Spec.AzureDevOps != nil:
-		prName = utils.GetPullRequestName(gitRepo.Spec.AzureDevOps.Project, gitRepo.Spec.AzureDevOps.Name, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
-	default:
-		return nil, errors.New("unsupported git repository type")
+	sourceOwnerOrNamespace, sourceRepoName, err := repositoryNamePartsForPullRequest(sourceGitRepo)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve source repository name parts: %w", err)
 	}
+	targetOwnerOrNamespace, targetRepoName, err := repositoryNamePartsForPullRequest(targetGitRepo)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve target repository name parts: %w", err)
+	}
+
+	prName := utils.GetPullRequestName(
+		fmt.Sprintf("%s-%s", sourceOwnerOrNamespace, sourceRepoName),
+		fmt.Sprintf("%s-%s", targetOwnerOrNamespace, targetRepoName),
+		ctp.Spec.ProposedBranch,
+		ctp.Spec.ActiveBranch,
+	)
 
 	prName = utils.KubeSafeUniqueName(ctx, prName)
 
@@ -1031,7 +1088,9 @@ func (r *ChangeTransferPolicyReconciler) creatOrUpdatePullRequest(ctx context.Co
 			WithBlockOwnerDeletion(true)).
 		WithFinalizers(promoterv1alpha1.ChangeTransferPolicyPullRequestFinalizer).
 		WithSpec(acv1alpha1.PullRequestSpec().
-			WithRepositoryReference(acv1alpha1.ObjectReference().WithName(ctp.Spec.RepositoryReference.Name)).
+			WithRepositoryReference(acv1alpha1.ObjectReference().WithName(targetRepoRef.Name)).
+			WithSourceRepositoryReference(acv1alpha1.ObjectReference().WithName(sourceRepoRef.Name)).
+			WithTargetRepositoryReference(acv1alpha1.ObjectReference().WithName(targetRepoRef.Name)).
 			WithTitle(title).
 			WithTargetBranch(ctp.Spec.ActiveBranch).
 			WithSourceBranch(ctp.Spec.ProposedBranch).
@@ -1057,6 +1116,27 @@ func (r *ChangeTransferPolicyReconciler) creatOrUpdatePullRequest(ctx context.Co
 	}
 
 	return pr, nil
+}
+
+func repositoryNamePartsForPullRequest(gitRepo *promoterv1alpha1.GitRepository) (string, string, error) {
+	switch {
+	case gitRepo.Spec.GitHub != nil:
+		return gitRepo.Spec.GitHub.Owner, gitRepo.Spec.GitHub.Name, nil
+	case gitRepo.Spec.GitLab != nil:
+		return gitRepo.Spec.GitLab.Namespace, gitRepo.Spec.GitLab.Name, nil
+	case gitRepo.Spec.Forgejo != nil:
+		return gitRepo.Spec.Forgejo.Owner, gitRepo.Spec.Forgejo.Name, nil
+	case gitRepo.Spec.Gitea != nil:
+		return gitRepo.Spec.Gitea.Owner, gitRepo.Spec.Gitea.Name, nil
+	case gitRepo.Spec.Fake != nil:
+		return gitRepo.Spec.Fake.Owner, gitRepo.Spec.Fake.Name, nil
+	case gitRepo.Spec.BitbucketCloud != nil:
+		return gitRepo.Spec.BitbucketCloud.Owner, gitRepo.Spec.BitbucketCloud.Name, nil
+	case gitRepo.Spec.AzureDevOps != nil:
+		return gitRepo.Spec.AzureDevOps.Project, gitRepo.Spec.AzureDevOps.Name, nil
+	default:
+		return "", "", errors.New("unsupported git repository type")
+	}
 }
 
 // mergePullRequests tries to merge the pull request if all the checks have passed and the environment is set to auto merge.
@@ -1145,6 +1225,8 @@ func (r *ChangeTransferPolicyReconciler) mergePullRequests(ctx context.Context, 
 
 	prSpec := acv1alpha1.PullRequestSpec().
 		WithRepositoryReference(acv1alpha1.ObjectReference().WithName(pullRequest.Spec.RepositoryReference.Name)).
+		WithSourceRepositoryReference(acv1alpha1.ObjectReference().WithName(pullRequest.Spec.GetSourceRepositoryReference().Name)).
+		WithTargetRepositoryReference(acv1alpha1.ObjectReference().WithName(pullRequest.Spec.GetTargetRepositoryReference().Name)).
 		WithTitle(pullRequest.Spec.Title).
 		WithTargetBranch(pullRequest.Spec.TargetBranch).
 		WithSourceBranch(pullRequest.Spec.SourceBranch).
@@ -1179,12 +1261,24 @@ func (r *ChangeTransferPolicyReconciler) mergePullRequests(ctx context.Context, 
 // gitMergeStrategyOurs tests if there is a conflict between the active and proposed branches. If there is, we
 // perform a merge with ours as the strategy. This is to prevent conflicts in the pull request by assuming that
 // the proposed branch is the source of truth.
-func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Context, gitOperations *git.EnvironmentOperations, ctp *promoterv1alpha1.ChangeTransferPolicy) error {
+func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(
+	ctx context.Context,
+	activeGitOperations *git.EnvironmentOperations,
+	proposedGitOperations *git.EnvironmentOperations,
+	ctp *promoterv1alpha1.ChangeTransferPolicy,
+) error {
 	logger := log.FromContext(ctx)
 	logger.Info("Testing for conflicts between branches", "proposed", ctp.Spec.ProposedBranch, "active", ctp.Spec.ActiveBranch)
 
+	if activeGitOperations != proposedGitOperations {
+		logger.V(4).Info("Skipping merge strategy for cross-repo promotion",
+			"activeRepo", ctp.Spec.GetActiveRepositoryReference().Name,
+			"proposedRepo", ctp.Spec.GetProposedRepositoryReference().Name)
+		return nil
+	}
+
 	// Check if there's a conflict between branches
-	hasConflict, err := gitOperations.HasConflict(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
+	hasConflict, err := activeGitOperations.HasConflict(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
 	if err != nil {
 		return fmt.Errorf("failed to check for conflicts between branches %q and %q: %w", ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch, err)
 	}
@@ -1197,7 +1291,7 @@ func (r *ChangeTransferPolicyReconciler) gitMergeStrategyOurs(ctx context.Contex
 	// If we have a conflict, perform a merge with "ours" strategy
 	logger.Info("Conflicts detected, performing merge with 'ours' strategy", "proposed", ctp.Spec.ProposedBranch, "active", ctp.Spec.ActiveBranch)
 
-	err = gitOperations.MergeWithOursStrategy(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
+	err = activeGitOperations.MergeWithOursStrategy(ctx, ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch)
 	if err != nil {
 		return fmt.Errorf("failed to merge branches %q and %q with 'ours' strategy: %w", ctp.Spec.ProposedBranch, ctp.Spec.ActiveBranch, err)
 	}

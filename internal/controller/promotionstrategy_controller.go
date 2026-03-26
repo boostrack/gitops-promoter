@@ -232,8 +232,13 @@ func (r *PromotionStrategyReconciler) upsertChangeTransferPolicy(ctx context.Con
 	}
 
 	// Build the spec
+	repositoryReference := environment.GetRepositoryReference(ps.Spec.RepositoryReference)
+	proposedRepositoryReference := environment.GetProposedRepositoryReference(repositoryReference)
+	activeRepositoryReference := environment.GetActiveRepositoryReference(repositoryReference)
 	ctpSpec := acv1alpha1.ChangeTransferPolicySpec().
-		WithRepositoryReference(acv1alpha1.ObjectReference().WithName(ps.Spec.RepositoryReference.Name)).
+		WithRepositoryReference(acv1alpha1.ObjectReference().WithName(repositoryReference.Name)).
+		WithProposedRepositoryReference(acv1alpha1.ObjectReference().WithName(proposedRepositoryReference.Name)).
+		WithActiveRepositoryReference(acv1alpha1.ObjectReference().WithName(activeRepositoryReference.Name)).
 		WithProposedBranch(fmt.Sprintf("%s-%s", environment.Branch, "next")).
 		WithActiveBranch(environment.Branch).
 		WithActiveCommitStatuses(activeCommitStatuses...).

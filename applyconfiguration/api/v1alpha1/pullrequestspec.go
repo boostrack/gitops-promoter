@@ -30,6 +30,12 @@ import (
 type PullRequestSpecApplyConfiguration struct {
 	// RepositoryReference indicates what repository to open the PR on.
 	RepositoryReference *ObjectReferenceApplyConfiguration `json:"gitRepositoryRef,omitempty"`
+	// SourceRepositoryReference is the repository containing sourceBranch.
+	// Defaults to gitRepositoryRef when unset.
+	SourceRepositoryReference *ObjectReferenceApplyConfiguration `json:"sourceGitRepositoryRef,omitempty"`
+	// TargetRepositoryReference is the repository containing targetBranch.
+	// Defaults to gitRepositoryRef when unset.
+	TargetRepositoryReference *ObjectReferenceApplyConfiguration `json:"targetGitRepositoryRef,omitempty"`
 	// Title is the title of the pull request.
 	Title *string `json:"title,omitempty"`
 	// TargetBranch is the head the git reference we are merging from Head ---> Base
@@ -60,6 +66,22 @@ func PullRequestSpec() *PullRequestSpecApplyConfiguration {
 // If called multiple times, the RepositoryReference field is set to the value of the last call.
 func (b *PullRequestSpecApplyConfiguration) WithRepositoryReference(value *ObjectReferenceApplyConfiguration) *PullRequestSpecApplyConfiguration {
 	b.RepositoryReference = value
+	return b
+}
+
+// WithSourceRepositoryReference sets the SourceRepositoryReference field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the SourceRepositoryReference field is set to the value of the last call.
+func (b *PullRequestSpecApplyConfiguration) WithSourceRepositoryReference(value *ObjectReferenceApplyConfiguration) *PullRequestSpecApplyConfiguration {
+	b.SourceRepositoryReference = value
+	return b
+}
+
+// WithTargetRepositoryReference sets the TargetRepositoryReference field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the TargetRepositoryReference field is set to the value of the last call.
+func (b *PullRequestSpecApplyConfiguration) WithTargetRepositoryReference(value *ObjectReferenceApplyConfiguration) *PullRequestSpecApplyConfiguration {
+	b.TargetRepositoryReference = value
 	return b
 }
 

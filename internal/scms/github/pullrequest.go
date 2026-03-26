@@ -41,23 +41,27 @@ func NewGithubPullRequestProvider(ctx context.Context, k8sClient client.Client, 
 // Create creates a new pull request with the specified title, head, base, and description.
 func (pr *PullRequest) Create(ctx context.Context, title, head, base, description string, pullRequest v1alpha1.PullRequest) (string, error) {
 	logger := log.FromContext(ctx)
+	sourceGitRepo, err := pr.getSourceGitRepo(ctx, pullRequest)
+	if err != nil {
+		return "", err
+	}
+	targetGitRepo, err := pr.getTargetGitRepo(ctx, pullRequest)
+	if err != nil {
+		return "", err
+	}
+	headRef := getGitHubHeadRef(sourceGitRepo, targetGitRepo, head)
 
 	newPR := &github.NewPullRequest{
 		Title: github.Ptr(title),
-		Head:  github.Ptr(head),
+		Head:  github.Ptr(headRef),
 		Base:  github.Ptr(base),
 		Body:  github.Ptr(description),
 	}
 
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
-	if err != nil {
-		return "", fmt.Errorf("failed to get GitRepository: %w", err)
-	}
-
 	start := time.Now()
-	githubPullRequest, response, err := pr.client.PullRequests.Create(ctx, gitRepo.Spec.GitHub.Owner, gitRepo.Spec.GitHub.Name, newPR)
+	githubPullRequest, response, err := pr.client.PullRequests.Create(ctx, targetGitRepo.Spec.GitHub.Owner, targetGitRepo.Spec.GitHub.Name, newPR)
 	if response != nil {
-		metrics.RecordSCMCall(gitRepo, metrics.SCMAPIPullRequest, metrics.SCMOperationCreate, response.StatusCode, time.Since(start), getRateLimitMetrics(response.Rate))
+		metrics.RecordSCMCall(targetGitRepo, metrics.SCMAPIPullRequest, metrics.SCMOperationCreate, response.StatusCode, time.Since(start), getRateLimitMetrics(response.Rate))
 	}
 	if err != nil {
 		return "", err //nolint:wrapcheck // Error wrapping handled at top level
@@ -86,7 +90,7 @@ func (pr *PullRequest) Update(ctx context.Context, title, description string, pu
 		return fmt.Errorf("failed to convert PR number to int: %w", err)
 	}
 
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	gitRepo, err := pr.getTargetGitRepo(ctx, pullRequest)
 	if err != nil || gitRepo == nil {
 		return fmt.Errorf("failed to get GitRepository: %w", err)
 	}
@@ -123,7 +127,7 @@ func (pr *PullRequest) Close(ctx context.Context, pullRequest v1alpha1.PullReque
 		return fmt.Errorf("failed to convert PR number to int: %w", err)
 	}
 
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	gitRepo, err := pr.getTargetGitRepo(ctx, pullRequest)
 	if err != nil {
 		return fmt.Errorf("failed to get GitRepository: %w", err)
 	}
@@ -155,7 +159,7 @@ func (pr *PullRequest) Merge(ctx context.Context, pullRequest v1alpha1.PullReque
 	if err != nil {
 		return fmt.Errorf("failed to convert PR number to int: %w", err)
 	}
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	gitRepo, err := pr.getTargetGitRepo(ctx, pullRequest)
 	if err != nil || gitRepo == nil {
 		return fmt.Errorf("failed to get GitRepository: %w", err)
 	}
@@ -194,16 +198,21 @@ func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest v1alpha1.PullRe
 	logger := log.FromContext(ctx)
 	logger.V(4).Info("Finding Open Pull Request")
 
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	sourceGitRepo, err := pr.getSourceGitRepo(ctx, pullRequest)
+	if err != nil || sourceGitRepo == nil {
+		return false, "", time.Time{}, fmt.Errorf("failed to get source GitRepository: %w", err)
+	}
+	gitRepo, err := pr.getTargetGitRepo(ctx, pullRequest)
 	if err != nil || gitRepo == nil {
 		return false, "", time.Time{}, fmt.Errorf("failed to get GitRepository: %w", err)
 	}
+	headRef := getGitHubHeadRef(sourceGitRepo, gitRepo, pullRequest.Spec.SourceBranch)
 
 	start := time.Now()
 	pullRequests, response, err := pr.client.PullRequests.List(
 		ctx, gitRepo.Spec.GitHub.Owner,
 		gitRepo.Spec.GitHub.Name,
-		&github.PullRequestListOptions{Base: pullRequest.Spec.TargetBranch, Head: pullRequest.Spec.SourceBranch, State: "open"})
+		&github.PullRequestListOptions{Base: pullRequest.Spec.TargetBranch, Head: headRef, State: "open"})
 	if response != nil {
 		metrics.RecordSCMCall(gitRepo, metrics.SCMAPIPullRequest, metrics.SCMOperationList, response.StatusCode, time.Since(start), getRateLimitMetrics(response.Rate))
 	}
@@ -226,7 +235,7 @@ func (pr *PullRequest) FindOpen(ctx context.Context, pullRequest v1alpha1.PullRe
 
 // GetUrl returns the URL of the pull request.
 func (pr *PullRequest) GetUrl(ctx context.Context, pullRequest v1alpha1.PullRequest) (string, error) {
-	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: pullRequest.Spec.RepositoryReference.Name})
+	gitRepo, err := pr.getTargetGitRepo(ctx, pullRequest)
 	if err != nil || gitRepo == nil {
 		return "", fmt.Errorf("failed to get GitRepository: %w", err)
 	}
@@ -241,4 +250,29 @@ func (pr *PullRequest) GetUrl(ctx context.Context, pullRequest v1alpha1.PullRequ
 	}
 
 	return fmt.Sprintf("https://%s/%s/%s/pull/%d", pr.client.BaseURL.Host, gitRepo.Spec.GitHub.Owner, gitRepo.Spec.GitHub.Name, prNumber), nil
+}
+
+func (pr *PullRequest) getSourceGitRepo(ctx context.Context, pullRequest v1alpha1.PullRequest) (*v1alpha1.GitRepository, error) {
+	sourceRepoRef := pullRequest.Spec.GetSourceRepositoryReference()
+	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: sourceRepoRef.Name})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get source GitRepository %q: %w", sourceRepoRef.Name, err)
+	}
+	return gitRepo, nil
+}
+
+func (pr *PullRequest) getTargetGitRepo(ctx context.Context, pullRequest v1alpha1.PullRequest) (*v1alpha1.GitRepository, error) {
+	targetRepoRef := pullRequest.Spec.GetTargetRepositoryReference()
+	gitRepo, err := utils.GetGitRepositoryFromObjectKey(ctx, pr.k8sClient, client.ObjectKey{Namespace: pullRequest.Namespace, Name: targetRepoRef.Name})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get target GitRepository %q: %w", targetRepoRef.Name, err)
+	}
+	return gitRepo, nil
+}
+
+func getGitHubHeadRef(sourceGitRepo, targetGitRepo *v1alpha1.GitRepository, branch string) string {
+	if sourceGitRepo.Spec.GitHub.Owner == targetGitRepo.Spec.GitHub.Owner {
+		return branch
+	}
+	return fmt.Sprintf("%s:%s", sourceGitRepo.Spec.GitHub.Owner, branch)
 }

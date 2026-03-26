@@ -60,6 +60,19 @@ spec:
                 description: ActiveBranch staging hydrated branch
                 minLength: 1
                 type: string
+              activeGitRepositoryRef:
+                description: ActiveRepositoryReference is the repository containing
+                  the active branch. Defaults to gitRepositoryRef when unset.
+                properties:
+                  name:
+                    description: Name is the name of the object to refer to.
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                    type: string
+                required:
+                - name
+                type: object
               activeCommitStatuses:
                 description: ActiveCommitStatuses lists the statuses to be monitored
                   on the active branch
@@ -98,6 +111,19 @@ spec:
                 description: ProposedBranch staging hydrated branch
                 minLength: 1
                 type: string
+              proposedGitRepositoryRef:
+                description: ProposedRepositoryReference is the repository containing
+                  the proposed branch. Defaults to gitRepositoryRef when unset.
+                properties:
+                  name:
+                    description: Name is the name of the object to refer to.
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                    type: string
+                required:
+                - name
+                type: object
               proposedCommitStatuses:
                 description: ProposedCommitStatuses lists the statuses to be monitored
                   on the proposed branch
